@@ -26,17 +26,19 @@ public class FlashSaleService {
             );
 
             if (product == null) {
-                throw new RuntimeException("Sản phẩm không tồn tại");
+                throw new RuntimeException("San pham khong ton tai");
             }
 
             if (quantity == null || quantity <= 0) {
-                throw new RuntimeException("Số lượng không hợp lệ");
+                throw new RuntimeException("So luong khong hop le");
             }
 
             if (product.getStock() == null || product.getStock() < quantity) {
-                tx.rollback();
-                return "Hết hàng";
+                throw new RuntimeException("Het hang");
             }
+
+            product.setStock(product.getStock() - quantity);
+            session.merge(product);
 
             Order order = new Order();
             order.setCustomerId(customerId);
@@ -45,25 +47,23 @@ public class FlashSaleService {
             order.setTotalAmount(product.getPrice() * quantity);
             order.setStatus("CONFIRMED");
 
-            product.setStock(product.getStock() - quantity);
-
             session.persist(order);
-            session.merge(product);
 
             tx.commit();
-            return "Đặt hàng thành công";
+            return "Dat hang thanh cong";
 
-        } catch (LockAcquisitionException e) {
-            if (tx != null) tx.rollback();
-            return "Hệ thống đang bận, vui lòng thử lại sau";
-
-        } catch (jakarta.persistence.PessimisticLockException e) {
-            if (tx != null) tx.rollback();
-            return "Hệ thống đang bận, vui lòng thử lại sau";
+        } catch (LockAcquisitionException | jakarta.persistence.PessimisticLockException e) {
+            if (tx != null && tx.isActive()) tx.rollback();
+            return "He thong dang ban, vui long thu lai sau";
 
         } catch (Exception e) {
-            if (tx != null) tx.rollback();
-            return "Có lỗi xảy ra";
+            if (tx != null && tx.isActive()) tx.rollback();
+
+            if ("Het hang".equals(e.getMessage())) {
+                return "Het hang";
+            }
+
+            return "Co loi xay ra: " + e.getMessage();
         } finally {
             session.close();
         }

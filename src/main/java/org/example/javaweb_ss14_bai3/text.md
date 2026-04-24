@@ -1,140 +1,97 @@
-PHẦN 1 – BÁO CÁO PHÂN TÍCH VÀ THIẾT KẾ GIẢI PHÁP
-1. Phân tích bài toán I/O
-   Input
+# Flash Sale - Chống bán lố (Over-selling)
 
-Dữ liệu đầu vào của nghiệp vụ “Mua ngay” gồm:
+## 1. Phân tích bài toán (Input / Output)
 
-productId: mã sản phẩm cần mua
-customerId: mã khách hàng
-quantity: số lượng muốn mua
+### Input:
+- productId: ID sản phẩm (iPhone 15)
+- quantity: số lượng khách muốn mua (thường = 1)
 
-Ví dụ:
+### Output:
+- Nếu đủ hàng:
+  → Tạo Order thành công
+  → Trừ stock
+  → Trả về "Mua thành công"
+- Nếu hết hàng:
+  → Không tạo Order
+  → Trả về "Hết hàng"
+- Nếu có tranh chấp (concurrency):
+  → Trả về "Hệ thống đang bận, vui lòng thử lại sau"
 
-productId = 1
-customerId = 101
-quantity = 1
-Output
+---
 
-Kết quả đầu ra có thể là:
+## 2. Vấn đề (Over-selling)
 
-Trường hợp thành công
-Tạo được đơn hàng Order
-Trừ tồn kho thành công
-Trả về thông báo:
-"Đặt hàng thành công"
-Trường hợp thất bại
-Nếu hết hàng:
-"Hết hàng"
-Nếu xảy ra tranh chấp dữ liệu do nhiều người cùng mua:
-"Hệ thống đang bận, vui lòng thử lại sau"
-Nếu lỗi hệ thống:
-"Có lỗi xảy ra, vui lòng thử lại sau"
-2. Phân tích vấn đề bán lố
+Khi nhiều người cùng mua:
 
-Trong Flash Sale, rất nhiều người cùng bấm “Mua ngay” tại cùng một thời điểm.
+Thread A đọc stock = 1  
+Thread B cũng đọc stock = 1
 
-Ví dụ kho chỉ còn:
+→ Cả 2 đều thấy đủ hàng  
+→ Cả 2 cùng trừ → stock = -1
 
-stock = 1
+→ Bán lố
 
-Có 2 luồng cùng chạy:
+---
 
-Luồng 1
-đọc stock = 1
-thấy đủ hàng
-chuẩn bị trừ kho
-Luồng 2
-cũng đọc stock = 1
-thấy đủ hàng
-cũng chuẩn bị trừ kho
+## 3. Nguyên nhân
 
-Nếu không có cơ chế khóa hoặc kiểm soát transaction tốt, cả 2 luồng đều tạo đơn thành công.
+- Không có Transaction đúng
+- Không có Lock
+- Isolation level thấp
+- Không kiểm soát concurrent access
 
-Kết quả:
+---
 
-hệ thống xác nhận bán cho 2 người
-trong khi thực tế chỉ còn 1 sản phẩm
+## 4. Giải pháp đề xuất
 
-Đây chính là lỗi Over-selling.
+### ✔️ Sử dụng Optimistic Lock (Khuyến nghị)
 
-3. Nguyên nhân kỹ thuật
+Dùng annotation:
 
-Nếu chỉ kiểm tra kiểu:
+@Version
 
-if (product.getStock() > 0) {
-product.setStock(product.getStock() - 1);
-}
+Cơ chế:
+- Mỗi record có version
+- Khi update → kiểm tra version
+- Nếu version thay đổi → throw OptimisticLockException
 
-thì thao tác:
+👉 Ngăn ghi đè dữ liệu khi có nhiều thread
 
-đọc tồn kho
-kiểm tra tồn kho
-trừ tồn kho
-tạo đơn hàng
+---
 
-không còn nguyên tử khi có nhiều transaction chạy song song.
+### ✔️ Alternative: Pessimistic Lock
 
-Nguyên nhân là do tranh chấp đồng thời giữa nhiều luồng truy cập cùng một dòng dữ liệu sản phẩm.
+- Lock row ngay khi đọc
+- Dùng:
+  LockMode.PESSIMISTIC_WRITE
 
-4. Đề xuất giải pháp
+👉 Đảm bảo chỉ 1 thread được sửa
 
-Có 2 hướng phổ biến:
+---
 
-Cách 1: Optimistic Lock bằng @Version
+## 5. Thiết kế luồng xử lý
 
-Ý tưởng:
+### Flow:
 
-thêm trường version vào entity Product
-khi nhiều transaction cùng sửa một sản phẩm, Hibernate sẽ kiểm tra version
-nếu transaction khác đã cập nhật trước, transaction sau sẽ bị lỗi OptimisticLockException
-Ưu điểm
-hiệu năng tốt khi xung đột ít
-không khóa cứng dữ liệu lâu
-Nhược điểm
-trong Flash Sale xung đột cực cao, sẽ có nhiều request bị fail và retry
-Cách 2: Pessimistic Write Lock
+1. Begin Transaction
+2. Lấy Product (có lock hoặc version)
+3. Kiểm tra stock
+   - Nếu stock <= 0 → throw Exception
+4. Trừ stock
+5. Tạo Order
+6. Commit
+7. Nếu lỗi:
+   - Rollback
+   - Thông báo lỗi
 
-Ý tưởng:
+---
 
-khi đọc sản phẩm để xử lý mua hàng, dùng khóa ghi:
-LockMode.PESSIMISTIC_WRITE
-transaction khác muốn sửa cùng sản phẩm phải chờ
-Ưu điểm
-ngăn bán lố rất hiệu quả
-phù hợp bài toán số lượng ít, tranh chấp cao như Flash Sale
-Nhược điểm
-có thể làm giảm hiệu năng nếu lượng truy cập cực lớn
-5. Giải pháp chọn cho bài này
-   Chọn: Pessimistic Write Lock
+## 6. Kết luận
 
-Vì:
+Để tránh bán lố:
 
-số lượng hàng rất ít
-số lượng người mua đồng thời rất lớn
-ưu tiên tính chính xác hơn tốc độ
-cần đảm bảo không bán quá số lượng tồn kho
+- Phải dùng Transaction
+- Phải có Lock (Optimistic/Pessimistic)
+- Phải xử lý Exception concurrency
 
-Nên dùng khóa ghi để chỉ cho phép từng transaction xử lý sản phẩm tại một thời điểm.
-
-6. Thiết kế luồng xử lý
-   Các bước tuần tự
-   Bắt đầu transaction
-   Dùng PESSIMISTIC_WRITE để lấy sản phẩm
-   Kiểm tra sản phẩm có tồn tại không
-   Kiểm tra tồn kho có đủ không
-   Nếu không đủ:
-   rollback
-   trả về "Hết hàng"
-   Nếu đủ:
-   tạo đơn hàng mới
-   trừ tồn kho
-   lưu Order
-   cập nhật Product
-   Commit transaction
-   Trả về "Đặt hàng thành công"
-   Nếu có lỗi tranh chấp hoặc khóa:
-   rollback
-   trả về "Hệ thống đang bận, vui lòng thử lại sau"
-   Nếu có lỗi khác:
-   rollback
-   trả về "Có lỗi xảy ra, vui lòng thử lại sau"
+→ Đây là kỹ thuật bắt buộc trong hệ thống Flash Sale
